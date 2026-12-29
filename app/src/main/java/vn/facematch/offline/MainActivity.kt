@@ -176,6 +176,30 @@ private fun FaceMatchScreen(modifier: Modifier = Modifier) {
             }
         }
 
+        Button(
+            enabled = !isBusy,
+            onClick = {
+                scope.launch {
+                    isBusy = true
+                    refreshModelStatus()
+                    downloadProgress = 0f
+                    val res = ModelManager.downloadAllModels(context) { model, p ->
+                        downloadProgress = p
+                        statusText = "Đang tải vĩnh viễn ${model.fileName}: ${(p * 100).toInt()}%"
+                    }
+                    refreshModelStatus()
+                    statusText = res.fold(
+                        onSuccess = { "Đã tải & lưu vĩnh viễn đủ 2 model" },
+                        onFailure = { it.message ?: "Tải model thất bại" }
+                    )
+                    isBusy = false
+                }
+            },
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text("Tải 2 model vĩnh viễn")
+        }
+
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -235,7 +259,7 @@ private fun FaceMatchScreen(modifier: Modifier = Modifier) {
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Button(
+            OutlinedButton(
                 enabled = !isBusy,
                 onClick = {
                     scope.launch {
@@ -244,16 +268,17 @@ private fun FaceMatchScreen(modifier: Modifier = Modifier) {
                         downloadProgress = 0f
                         val res = ModelManager.downloadAllModels(context) { model, p ->
                             downloadProgress = p
-                            statusText = "Đang tải ${model.fileName}: ${(p * 100).toInt()}%"
+                            statusText = "Đang kiểm tra/cài ${model.fileName}: ${(p * 100).toInt()}%"
                         }
                         refreshModelStatus()
                         statusText = res.fold(
-                            onSuccess = { "Đã tải & lưu vĩnh viễn đủ 2 model" },
-                            onFailure = { it.message ?: "Tải model thất bại" }
+                            onSuccess = { "Đã sẵn sàng đủ 2 model offline" },
+                            onFailure = { it.message ?: "Kiểm tra model thất bại" }
                         )
                         isBusy = false
                     }
-                }
+                },
+                modifier = Modifier.weight(1f)
             ) {
                 Text("Kiểm tra / Cài model")
             }
@@ -262,6 +287,98 @@ private fun FaceMatchScreen(modifier: Modifier = Modifier) {
                 enabled = !isBusy && refUri != null && targetUri != null,
                 onClick = {
                     val rUri = refUri ?: return@Button
+                    val tUri = targetUri ?: return@Button
+                    scope.launch {
+                        isBusy = true
+                        downloadProgress = 0f
+                        val effectiveDual = useDualModels && !faceEngine.isLowMemory()
+                        statusText = if (effectiveDual) {
+                            "Đang đối chiếu dual-model..."
+                        } else {
+                            "Đang đối chiếu single-model (fallback)..."
+                        }
+                        val activeModel = if (antelopeInstalled) {
+                            FaceModel.ANTELOPE_V2.modelName
+                        } else {
+                            FaceModel.BUFFALO_L.modelName
+                        }
+                        val result = runCatching {
+                            faceEngine.comparePair(
+                                refUri = rUri,
+                                targetUri = tUri,
+                                useDualModels = effectiveDual,
+                                activeSingleModel = activeModel
+                            )
+                        }
+                        result.fold(
+                            onSuccess = { score ->
+                                lastScore = score
+                                val matched = score.combined >= threshold
+                                statusText = if (matched) "KHỚP" else "KHÔNG KHỚP"
+                            },
+                            onFailure = { err ->
+                                lastScore = null
+                                statusText = err.message ?: "Lỗi suy luận"
+                            }
+                        )
+                        isBusy = false
+                    }
+                },
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("So khớp")
+            }
+        }
+
+        Text(text = statusText, style = MaterialTheme.typography.titleMedium)
+
+        lastScore?.let { score ->
+            Text(
+                text = "buffalo=${"%.3f".format(score.buffalo)} | " +
+                    "antelope=${"%.3f".format(score.antelope)} | " +
+                    "combined=${"%.3f".format(score.combined)}"
+            )
+        }
+    }
+}
+
+@Composable
+private fun UriPreview(uri: Uri?, label: String) {
+    val context = LocalContext.current
+    var bitmap by remember(uri) { mutableStateOf<Bitmap?>(null) }
+
+    LaunchedEffect(uri) {
+        bitmap?.let { if (!it.isRecycled) it.recycle() }
+        bitmap = null
+        if (uri != null) {
+            bitmap = withContext(Dispatchers.IO) {
+                context.contentResolver.openInputStream(uri)?.use { stream ->
+                    BitmapFactory.decodeStream(stream)
+                }
+            }
+        }
+    }
+
+    DisposableEffect(uri) {
+        onDispose {
+            bitmap?.let { if (!it.isRecycled) it.recycle() }
+            bitmap = null
+        }
+    }
+
+    val bmp = bitmap
+    if (bmp != null) {
+        Image(
+            bitmap = bmp.asImageBitmap(),
+            contentDescription = label,
+            modifier = Modifier.size(120.dp),
+            contentScale = ContentScale.Crop
+        )
+    } else {
+        Text(text = label, modifier = Modifier.padding(vertical = 44.dp))
+    }
+}
+i = refUri ?: return@Button
                     val tUri = targetUri ?: return@Button
                     scope.launch {
                         isBusy = true
