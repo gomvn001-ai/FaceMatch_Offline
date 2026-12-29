@@ -104,9 +104,20 @@ class ModelManager(
         if (it.isSuccess) closeModel(model.modelName)
     }
 
+    suspend fun downloadAllModels(
+        onModelProgress: (model: FaceModel, progress: Float) -> Unit = { _, _ -> }
+    ): Result<List<File>> = Companion.downloadAllModels(appContext, onModelProgress).also {
+        if (it.isSuccess) closeAll()
+    }
+
     companion object {
-        // Điền URL trực tiếp (ví dụ GitHub Releases) nếu muốn tải tự động
-        private val downloadUrls: Map<FaceModel, String> = emptyMap()
+        // Thay bằng URL tải trực tiếp file .onnx thật (ví dụ GitHub Releases / HuggingFace resolve)
+        private val downloadUrls: Map<FaceModel, String> = mapOf(
+            FaceModel.BUFFALO_L to "https://YOUR_HOST/releases/download/models/buffalo_l.onnx",
+            FaceModel.ANTELOPE_V2 to "https://YOUR_HOST/releases/download/models/antelopev2.onnx"
+        )
+
+        private const val MIN_MODEL_BYTES = 10L * 1024L * 1024L
 
         fun defaultSessionFactory(context: Context, modelName: String): ModelSession {
             val model = FaceModel.fromName(modelName)
@@ -129,7 +140,25 @@ class ModelManager(
 
         fun isModelInstalled(context: Context, model: FaceModel): Boolean {
             val file = getRecognitionModelFile(context, model)
-            return file.exists() && file.length() > 1024L
+            return file.exists() && file.length() >= MIN_MODEL_BYTES
+        }
+
+        private fun validateOnnxFile(file: File, fileName: String) {
+            if (!file.exists() || file.length() < MIN_MODEL_BYTES) {
+                file.delete()
+                error("File $fileName không hợp lệ hoặc tải thiếu (${file.length()} bytes)")
+            }
+            val header = file.inputStream().use { stream ->
+                val buf = ByteArray(32)
+                val n = stream.read(buf)
+                if (n > 0) String(buf, 0, n, Charsets.UTF_8) else ""
+            }.trimStart()
+            if (header.startsWith("<!DOCTYPE", ignoreCase = true) ||
+                header.startsWith("<html", ignoreCase = true)
+            ) {
+                file.delete()
+                error("Link tải $fileName trả về trang HTML, không phải file .onnx")
+            }
         }
 
         suspend fun importFromUri(
@@ -147,10 +176,7 @@ class ModelManager(
                     }
                 } ?: error("Không thể mở file đã chọn")
 
-                if (temp.length() <= 1024L) {
-                    temp.delete()
-                    error("File model không hợp lệ hoặc rỗng")
-                }
+                validateOnnxFile(temp, model.fileName)
                 if (target.exists()) target.delete()
                 if (!temp.renameTo(target)) {
                     temp.copyTo(target, overwrite = true)
@@ -173,14 +199,21 @@ class ModelManager(
                 }
 
                 val urlStr = downloadUrls[model]
+                    ?.takeIf { it.isNotBlank() && !it.contains("YOUR_HOST") }
                     ?: error("Chưa cấu hình URL tải cho ${model.fileName}. Hãy chọn file .onnx từ máy.")
 
                 val temp = File(target.parentFile, "${model.fileName}.part")
                 val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
                     connectTimeout = 20_000
-                    readTimeout = 60_000
+                    readTimeout = 120_000
+                    instanceFollowRedirects = true
+                    setRequestProperty("User-Agent", "FaceMatchOffline/1.0")
                 }
                 try {
+                    val code = conn.responseCode
+                    if (code !in 200..299) {
+                        error("Lỗi HTTP $code khi tải ${model.fileName}")
+                    }
                     val total = conn.contentLengthLong.coerceAtLeast(-1L)
                     conn.inputStream.use { input ->
                         FileOutputStream(temp).use { output ->
@@ -201,14 +234,30 @@ class ModelManager(
                     conn.disconnect()
                 }
 
-                if (temp.length() <= 1024L) {
-                    temp.delete()
-                    error("Tải ${model.fileName} thất bại hoặc file rỗng")
-                }
+                validateOnnxFile(temp, model.fileName)
                 if (target.exists()) target.delete()
-                temp.renameTo(target)
+                if (!temp.renameTo(target)) {
+                    temp.copyTo(target, overwrite = true)
+                    temp.delete()
+                }
                 onProgress(1f)
                 target
+            }
+        }
+
+        suspend fun downloadAllModels(
+            context: Context,
+            onModelProgress: (model: FaceModel, progress: Float) -> Unit = { _, _ -> }
+        ): Result<List<File>> = withContext(Dispatchers.IO) {
+            runCatching {
+                val installed = mutableListOf<File>()
+                for (model in FaceModel.entries) {
+                    val file = downloadAndInstall(context, model) { p ->
+                        onModelProgress(model, p)
+                    }.getOrThrow()
+                    installed += file
+                }
+                installed
             }
         }
     }
