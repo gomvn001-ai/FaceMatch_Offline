@@ -23,12 +23,25 @@ jobs:
 
       - name: Build debug APK
         run: |
+          set -o pipefail
           if [ -f "./gradlew" ]; then
             chmod +x ./gradlew
-            ./gradlew assembleDebug --no-daemon --stacktrace
+            ./gradlew assembleDebug --no-daemon --stacktrace 2>&1 | tee build.log
           else
-            gradle assembleDebug --no-daemon --stacktrace
+            gradle assembleDebug --no-daemon --stacktrace 2>&1 | tee build.log
           fi
+
+      - name: Extract build errors
+        if: failure()
+        run: |
+          echo "## Build Errors Summary" >> "$GITHUB_STEP_SUMMARY"
+          echo '```text' >> "$GITHUB_STEP_SUMMARY"
+          if [ -f "build.log" ]; then
+            grep -E "(^e: |error:|Execution failed|FAILURE:|Caused by:|Unresolved reference|Conflicting overloads|Redeclaration)" build.log | head -n 80 | tee -a "$GITHUB_STEP_SUMMARY" || true
+          else
+            echo "Không tìm thấy build.log" | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload debug APK
         if: success()
@@ -37,3 +50,10 @@ jobs:
           name: FaceMatch-Offline-debug-apk
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
+
+      - name: Upload build log on failure
+        if: failure() && hashFiles('build.log') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: FaceMatch-Offline-build-log
+          path: build.log
