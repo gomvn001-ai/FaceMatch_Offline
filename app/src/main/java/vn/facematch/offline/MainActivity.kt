@@ -29,6 +29,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -92,7 +93,15 @@ private fun FaceMatchScreen(modifier: Modifier = Modifier) {
 
     var refUri by remember { mutableStateOf<Uri?>(null) }
     var targetUri by remember { mutableStateOf<Uri?>(null) }
-    var statusText by remember { mutableStateOf("Chọn 2 ảnh và đảm bảo đã cài model .onnx") }
+    var statusText by remember {
+        mutableStateOf(
+            if (buffaloInstalled && antelopeInstalled) {
+                "Đã cài đủ 2 model. Chọn 2 ảnh để so khớp."
+            } else {
+                "Tải hoặc nhập đủ 2 model .onnx để dùng offline vĩnh viễn."
+            }
+        )
+    }
     var lastScore by remember { mutableStateOf<PairScore?>(null) }
 
     fun refreshModelStatus() {
@@ -111,7 +120,7 @@ private fun FaceMatchScreen(modifier: Modifier = Modifier) {
             val res = modelManager.importFromUri(model, uri)
             refreshModelStatus()
             statusText = res.fold(
-                onSuccess = { "Đã cài ${it.name}" },
+                onSuccess = { "Đã cài vĩnh viễn ${it.name}" },
                 onFailure = { it.message ?: "Lỗi nhập model" }
             )
             isBusy = false
@@ -231,14 +240,15 @@ private fun FaceMatchScreen(modifier: Modifier = Modifier) {
                     scope.launch {
                         isBusy = true
                         refreshModelStatus()
-                        val targetModel = if (!antelopeInstalled) FaceModel.ANTELOPE_V2 else FaceModel.BUFFALO_L
-                        val res = ModelManager.downloadAndInstall(context, targetModel) { p ->
+                        downloadProgress = 0f
+                        val res = ModelManager.downloadAllModels(context) { model, p ->
                             downloadProgress = p
+                            statusText = "Đang tải ${model.fileName}: ${(p * 100).toInt()}%"
                         }
                         refreshModelStatus()
                         statusText = res.fold(
-                            onSuccess = { "Đã sẵn sàng ${it.name}" },
-                            onFailure = { it.message ?: "Chưa có nguồn tải" }
+                            onSuccess = { "Đã tải & lưu vĩnh viễn đủ 2 model" },
+                            onFailure = { it.message ?: "Tải model thất bại" }
                         )
                         isBusy = false
                     }
@@ -254,9 +264,94 @@ private fun FaceMatchScreen(modifier: Modifier = Modifier) {
                     val tUri = targetUri ?: return@Button
                     scope.launch {
                         isBusy = true
+                        downloadProgress = 0f
                         val effectiveDual = useDualModels && !faceEngine.isLowMemory()
                         statusText = if (effectiveDual) {
                             "Đang đối chiếu dual-model..."
+                        } else {
+                            "Đang đối chiếu single-model (fallback)..."
+                        }
+                        val activeModel = if (antelopeInstalled) {
+                            FaceModel.ANTELOPE_V2.modelName
+                        } else {
+                            FaceModel.BUFFALO_L.modelName
+                        }
+                        val result = runCatching {
+                            faceEngine.comparePair(
+                                refUri = rUri,
+                                targetUri = tUri,
+                                useDualModels = effectiveDual,
+                                activeSingleModel = activeModel
+                            )
+                        }
+                        result.fold(
+                            onSuccess = { score ->
+                                lastScore = score
+                                val matched = score.combined >= threshold
+                                statusText = if (matched) "KHỚP" else "KHÔNG KHỚP"
+                            },
+                            onFailure = { err ->
+                                lastScore = null
+                                statusText = err.message ?: "Lỗi suy luận"
+                            }
+                        )
+                        isBusy = false
+                    }
+                }
+            ) {
+                Text("So khớp")
+            }
+        }
+
+        Text(text = statusText, style = MaterialTheme.typography.titleMedium)
+
+        lastScore?.let { score ->
+            Text(
+                text = "buffalo=${"%.3f".format(score.buffalo)} | " +
+                    "antelope=${"%.3f".format(score.antelope)} | " +
+                    "combined=${"%.3f".format(score.combined)}"
+            )
+        }
+    }
+}
+
+@Composable
+private fun UriPreview(uri: Uri?, label: String) {
+    val context = LocalContext.current
+    var bitmap by remember(uri) { mutableStateOf<android.graphics.Bitmap?>(null) }
+
+    LaunchedEffect(uri) {
+        bitmap?.let { if (!it.isRecycled) it.recycle() }
+        bitmap = null
+        if (uri != null) {
+            bitmap = withContext(Dispatchers.IO) {
+                context.contentResolver.openInputStream(uri)?.use { stream ->
+                    BitmapFactory.decodeStream(stream)
+                }
+            }
+        }
+    }
+
+    DisposableEffect(uri) {
+        onDispose {
+            bitmap?.let { if (!it.isRecycled) it.recycle() }
+            bitmap = null
+        }
+    }
+
+    val bmp = bitmap
+    if (bmp != null) {
+        Image(
+            bitmap = bmp.asImageBitmap(),
+            contentDescription = label,
+            modifier = Modifier.size(120.dp),
+            contentScale = ContentScale.Crop
+        )
+    } else {
+        Text(text = label, modifier = Modifier.padding(vertical = 44.dp))
+    }
+}
+      "Đang đối chiếu dual-model..."
                         } else {
                             "Đang đối chiếu single-model (fallback)..."
                         }
