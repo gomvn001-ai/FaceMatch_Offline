@@ -1,3 +1,4 @@
+
 name: Build APK
 
 on:
@@ -14,12 +15,12 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
       - name: Build debug APK
         run: |
           if [ -f "./gradlew" ]; then
             chmod +x ./gradlew
-            ./gradlew assembleDebug
+            ./gradlew assembleDebug --no-daemon
           else
-            echo "Thiếu gradlew - cần đẩy đủ file từ ZIP lên nhánh main"
-            exit 1
+            gradle assembleDebug --no-daemon
           fi
