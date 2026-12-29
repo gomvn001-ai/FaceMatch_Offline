@@ -56,8 +56,10 @@ class DualModelRunner(
         val session = modelManager.acquireSession(modelName)
         var bitmap: Bitmap? = null
         try {
-            bitmap = decodeSampledBitmap(context, uri, maxSide = 640)
-            return session.extractEmbedding(bitmap)
+            val decoded = decodeSampledBitmap(context, uri, maxSide = 640)
+                ?: error("Không thể giải mã ảnh từ Uri: $uri")
+            bitmap = decoded
+            return session.extractEmbedding(decoded)
         } finally {
             bitmap?.let { if (!it.isRecycled) it.recycle() }
             modelManager.releaseSession(modelName, session)
