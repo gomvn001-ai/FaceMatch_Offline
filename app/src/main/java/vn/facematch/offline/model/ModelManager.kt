@@ -2,10 +2,14 @@ package vn.facematch.offline.model
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.net.Uri
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.Closeable
 import java.io.File
+import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
 import java.util.concurrent.ConcurrentHashMap
 
 enum class FaceModel(
@@ -48,7 +52,7 @@ interface ModelSession : Closeable {
 class ModelManager(
     private val context: Context,
     private val sessionFactory: (Context, String) -> ModelSession = { ctx, name ->
-        FallbackModelSession(ctx.applicationContext, name)
+        defaultSessionFactory(ctx.applicationContext, name)
     }
 ) {
     private val appContext: Context = context.applicationContext
@@ -56,24 +60,24 @@ class ModelManager(
 
     @Synchronized
     fun acquireSession(modelName: String): ModelSession {
-        val canonicalName = FaceModel.fromName(modelName).modelName
-        return activeSessions.computeIfAbsent(canonicalName) { name ->
+        val canonical = FaceModel.fromName(modelName).modelName
+        return activeSessions.computeIfAbsent(canonical) { name ->
             sessionFactory(appContext, name)
         }
     }
 
     @Synchronized
     fun releaseSession(modelName: String, session: ModelSession) {
-        val canonicalName = FaceModel.fromName(modelName).modelName
-        if (activeSessions[canonicalName] !== session) {
+        val canonical = FaceModel.fromName(modelName).modelName
+        if (activeSessions[canonical] !== session) {
             runCatching { session.close() }
         }
     }
 
     @Synchronized
     fun closeModel(modelName: String) {
-        val canonicalName = FaceModel.fromName(modelName).modelName
-        activeSessions.remove(canonicalName)?.let { runCatching { it.close() } }
+        val canonical = FaceModel.fromName(modelName).modelName
+        activeSessions.remove(canonical)?.let { runCatching { it.close() } }
     }
 
     @Synchronized
@@ -88,12 +92,35 @@ class ModelManager(
     fun isModelInstalled(model: FaceModel): Boolean =
         Companion.isModelInstalled(appContext, model)
 
+    suspend fun importFromUri(model: FaceModel, sourceUri: Uri): Result<File> =
+        Companion.importFromUri(appContext, model, sourceUri).also {
+            if (it.isSuccess) closeModel(model.modelName)
+        }
+
     suspend fun downloadAndInstall(
         model: FaceModel,
         onProgress: (Float) -> Unit = {}
-    ): Result<File> = Companion.downloadAndInstall(appContext, model, onProgress)
+    ): Result<File> = Companion.downloadAndInstall(appContext, model, onProgress).also {
+        if (it.isSuccess) closeModel(model.modelName)
+    }
 
     companion object {
+        // Điền URL trực tiếp (ví dụ GitHub Releases) nếu muốn tải tự động
+        private val downloadUrls: Map<FaceModel, String> = emptyMap()
+
+        fun defaultSessionFactory(context: Context, modelName: String): ModelSession {
+            val model = FaceModel.fromName(modelName)
+            val file = getRecognitionModelFile(context, model)
+            if (!file.exists() || file.length() <= 0L) {
+                error("Chưa cài ${model.fileName} tại ${file.absolutePath}")
+            }
+            return OnnxModelSession(
+                modelName = model.modelName,
+                modelFile = file,
+                inputSize = 112
+            )
+        }
+
         fun getRecognitionModelFile(context: Context, model: FaceModel): File {
             val dir = File(context.filesDir, "models")
             if (!dir.exists()) dir.mkdirs()
@@ -102,7 +129,35 @@ class ModelManager(
 
         fun isModelInstalled(context: Context, model: FaceModel): Boolean {
             val file = getRecognitionModelFile(context, model)
-            return file.exists() && file.length() > 0L
+            return file.exists() && file.length() > 1024L
+        }
+
+        suspend fun importFromUri(
+            context: Context,
+            model: FaceModel,
+            sourceUri: Uri
+        ): Result<File> = withContext(Dispatchers.IO) {
+            runCatching {
+                val target = getRecognitionModelFile(context, model)
+                val temp = File(target.parentFile, "${model.fileName}.part")
+                context.contentResolver.openInputStream(sourceUri)?.use { input ->
+                    FileOutputStream(temp).use { output ->
+                        input.copyTo(output, bufferSize = 64 * 1024)
+                        output.fd.sync()
+                    }
+                } ?: error("Không thể mở file đã chọn")
+
+                if (temp.length() <= 1024L) {
+                    temp.delete()
+                    error("File model không hợp lệ hoặc rỗng")
+                }
+                if (target.exists()) target.delete()
+                if (!temp.renameTo(target)) {
+                    temp.copyTo(target, overwrite = true)
+                    temp.delete()
+                }
+                target
+            }
         }
 
         suspend fun downloadAndInstall(
@@ -112,43 +167,49 @@ class ModelManager(
         ): Result<File> = withContext(Dispatchers.IO) {
             runCatching {
                 val target = getRecognitionModelFile(context, model)
-                if (target.exists() && target.length() > 0L) {
+                if (isModelInstalled(context, model)) {
                     onProgress(1f)
                     return@runCatching target
                 }
-                error("Chưa cấu hình nguồn tải cho ${model.fileName}. Hãy chép file vào ${target.absolutePath}")
+
+                val urlStr = downloadUrls[model]
+                    ?: error("Chưa cấu hình URL tải cho ${model.fileName}. Hãy chọn file .onnx từ máy.")
+
+                val temp = File(target.parentFile, "${model.fileName}.part")
+                val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 20_000
+                    readTimeout = 60_000
+                }
+                try {
+                    val total = conn.contentLengthLong.coerceAtLeast(-1L)
+                    conn.inputStream.use { input ->
+                        FileOutputStream(temp).use { output ->
+                            val buf = ByteArray(64 * 1024)
+                            var read: Int
+                            var downloaded = 0L
+                            while (input.read(buf).also { read = it } != -1) {
+                                output.write(buf, 0, read)
+                                downloaded += read
+                                if (total > 0L) {
+                                    onProgress((downloaded.toFloat() / total).coerceIn(0f, 1f))
+                                }
+                            }
+                            output.fd.sync()
+                        }
+                    }
+                } finally {
+                    conn.disconnect()
+                }
+
+                if (temp.length() <= 1024L) {
+                    temp.delete()
+                    error("Tải ${model.fileName} thất bại hoặc file rỗng")
+                }
+                if (target.exists()) target.delete()
+                temp.renameTo(target)
+                onProgress(1f)
+                target
             }
         }
-    }
-}
-
-private class FallbackModelSession(
-    private val context: Context,
-    override val modelName: String
-) : ModelSession {
-    override fun extractEmbedding(bitmap: Bitmap): FloatArray {
-        val size = 128
-        val out = FloatArray(size)
-        val stepX = (bitmap.width / 16).coerceAtLeast(1)
-        val stepY = (bitmap.height / 16).coerceAtLeast(1)
-        var idx = 0
-        var y = 0
-        while (y < bitmap.height && idx < size) {
-            var x = 0
-            while (x < bitmap.width && idx < size) {
-                val pixel = bitmap.getPixel(x, y)
-                val r = ((pixel ushr 16) and 0xFF) / 255f
-                val g = ((pixel ushr 8) and 0xFF) / 255f
-                val b = (pixel and 0xFF) / 255f
-                out[idx++] = (r * 0.299f + g * 0.587f + b * 0.114f) - 0.5f
-                x += stepX
-            }
-            y += stepY
-        }
-        return out
-    }
-
-    override fun close() {
-        // Không có native handle cần giải phóng ở session dự phòng
     }
 }
