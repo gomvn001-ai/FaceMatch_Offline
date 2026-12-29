@@ -1,5 +1,6 @@
 package vn.facematch.offline
 
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Bundle
@@ -318,7 +319,7 @@ private fun FaceMatchScreen(modifier: Modifier = Modifier) {
 @Composable
 private fun UriPreview(uri: Uri?, label: String) {
     val context = LocalContext.current
-    var bitmap by remember(uri) { mutableStateOf<android.graphics.Bitmap?>(null) }
+    var bitmap by remember(uri) { mutableStateOf<Bitmap?>(null) }
 
     LaunchedEffect(uri) {
         bitmap?.let { if (!it.isRecycled) it.recycle() }
@@ -334,90 +335,6 @@ private fun UriPreview(uri: Uri?, label: String) {
 
     DisposableEffect(uri) {
         onDispose {
-            bitmap?.let { if (!it.isRecycled) it.recycle() }
-            bitmap = null
-        }
-    }
-
-    val bmp = bitmap
-    if (bmp != null) {
-        Image(
-            bitmap = bmp.asImageBitmap(),
-            contentDescription = label,
-            modifier = Modifier.size(120.dp),
-            contentScale = ContentScale.Crop
-        )
-    } else {
-        Text(text = label, modifier = Modifier.padding(vertical = 44.dp))
-    }
-}
-      "Đang đối chiếu dual-model..."
-                        } else {
-                            "Đang đối chiếu single-model (fallback)..."
-                        }
-                        val activeModel = if (antelopeInstalled) {
-                            FaceModel.ANTELOPE_V2.modelName
-                        } else {
-                            FaceModel.BUFFALO_L.modelName
-                        }
-                        val result = runCatching {
-                            faceEngine.comparePair(
-                                refUri = rUri,
-                                targetUri = tUri,
-                                useDualModels = effectiveDual,
-                                activeSingleModel = activeModel
-                            )
-                        }
-                        result.fold(
-                            onSuccess = { score ->
-                                lastScore = score
-                                val matched = score.combined >= threshold
-                                statusText = if (matched) "KHỚP" else "KHÔNG KHỚP"
-                            },
-                            onFailure = { err ->
-                                lastScore = null
-                                statusText = err.message ?: "Lỗi suy luận"
-                            }
-                        )
-                        isBusy = false
-                    }
-                }
-            ) {
-                Text("So khớp")
-            }
-        }
-
-        Text(text = statusText, style = MaterialTheme.typography.titleMedium)
-
-        lastScore?.let { score ->
-            Text(
-                text = "buffalo=${"%.3f".format(score.buffalo)} | " +
-                    "antelope=${"%.3f".format(score.antelope)} | " +
-                    "combined=${"%.3f".format(score.combined)}"
-            )
-        }
-    }
-}
-
-@Composable
-private fun UriPreview(uri: Uri?, label: String) {
-    val context = LocalContext.current
-    var bitmap by remember(uri) { mutableStateOf<android.graphics.Bitmap?>(null) }
-
-    DisposableEffect(uri) {
-        var active = true
-        if (uri != null) {
-            kotlinx.coroutines.MainScope().launch {
-                val decoded = withContext(Dispatchers.IO) {
-                    context.contentResolver.openInputStream(uri)?.use { stream ->
-                        BitmapFactory.decodeStream(stream)
-                    }
-                }
-                if (active) bitmap = decoded
-            }
-        }
-        onDispose {
-            active = false
             bitmap?.let { if (!it.isRecycled) it.recycle() }
             bitmap = null
         }
