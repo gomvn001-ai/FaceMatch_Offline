@@ -11,7 +11,7 @@ import kotlin.math.sqrt
 
 class FaceEngine(
     private val context: Context,
-    private val modelManager: ModelManager,
+    private val modelManager: ModelManager = ModelManager(context),
     private val dualRunner: DualModelRunner = DualModelRunner(modelManager)
 ) {
     private val appContext: Context = context.applicationContext
@@ -29,7 +29,7 @@ class FaceEngine(
         refUri: Uri,
         targetUri: Uri,
         useDualModels: Boolean,
-        activeSingleModel: String = "antelopev2",
+        activeSingleModel: String = FaceModel.ANTELOPE_V2.modelName,
         buffaloWeight: Float = 0.5f,
         antelopeWeight: Float = 0.5f
     ): PairScore = withContext(Dispatchers.Default) {
@@ -42,8 +42,9 @@ class FaceEngine(
                 antelopeWeight = antelopeWeight
             )
         } else {
-            val score = runSingleModelScore(refUri, targetUri, activeSingleModel)
-            if (activeSingleModel == "buffalo_l") {
+            val canonical = FaceModel.fromName(activeSingleModel)
+            val score = runSingleModelScore(refUri, targetUri, canonical.modelName)
+            if (canonical == FaceModel.BUFFALO_L) {
                 PairScore(buffalo = score, antelope = 0f, combined = score)
             } else {
                 PairScore(buffalo = 0f, antelope = score, combined = score)
