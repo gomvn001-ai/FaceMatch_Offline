@@ -207,7 +207,9 @@ private fun FaceMatchScreen(modifier: Modifier = Modifier) {
         ) {
             Text(
                 text = "Chạy song song 2 model (tự hạ cấp khi RAM thấp)",
-                modifier = Modifier.weight(1f).padding(end = 12.dp)
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(end = 12.dp)
             )
             Switch(
                 checked = useDualModels,
@@ -325,97 +327,6 @@ private fun FaceMatchScreen(modifier: Modifier = Modifier) {
                     }
                 },
                 modifier = Modifier.weight(1f)
-            ) {
-                Text("So khớp")
-            }
-        }
-
-        Text(text = statusText, style = MaterialTheme.typography.titleMedium)
-
-        lastScore?.let { score ->
-            Text(
-                text = "buffalo=${"%.3f".format(score.buffalo)} | " +
-                    "antelope=${"%.3f".format(score.antelope)} | " +
-                    "combined=${"%.3f".format(score.combined)}"
-            )
-        }
-    }
-}
-
-@Composable
-private fun UriPreview(uri: Uri?, label: String) {
-    val context = LocalContext.current
-    var bitmap by remember(uri) { mutableStateOf<Bitmap?>(null) }
-
-    LaunchedEffect(uri) {
-        bitmap?.let { if (!it.isRecycled) it.recycle() }
-        bitmap = null
-        if (uri != null) {
-            bitmap = withContext(Dispatchers.IO) {
-                context.contentResolver.openInputStream(uri)?.use { stream ->
-                    BitmapFactory.decodeStream(stream)
-                }
-            }
-        }
-    }
-
-    DisposableEffect(uri) {
-        onDispose {
-            bitmap?.let { if (!it.isRecycled) it.recycle() }
-            bitmap = null
-        }
-    }
-
-    val bmp = bitmap
-    if (bmp != null) {
-        Image(
-            bitmap = bmp.asImageBitmap(),
-            contentDescription = label,
-            modifier = Modifier.size(120.dp),
-            contentScale = ContentScale.Crop
-        )
-    } else {
-        Text(text = label, modifier = Modifier.padding(vertical = 44.dp))
-    }
-}
-i = refUri ?: return@Button
-                    val tUri = targetUri ?: return@Button
-                    scope.launch {
-                        isBusy = true
-                        downloadProgress = 0f
-                        val effectiveDual = useDualModels && !faceEngine.isLowMemory()
-                        statusText = if (effectiveDual) {
-                            "Đang đối chiếu dual-model..."
-                        } else {
-                            "Đang đối chiếu single-model (fallback)..."
-                        }
-                        val activeModel = if (antelopeInstalled) {
-                            FaceModel.ANTELOPE_V2.modelName
-                        } else {
-                            FaceModel.BUFFALO_L.modelName
-                        }
-                        val result = runCatching {
-                            faceEngine.comparePair(
-                                refUri = rUri,
-                                targetUri = tUri,
-                                useDualModels = effectiveDual,
-                                activeSingleModel = activeModel
-                            )
-                        }
-                        result.fold(
-                            onSuccess = { score ->
-                                lastScore = score
-                                val matched = score.combined >= threshold
-                                statusText = if (matched) "KHỚP" else "KHÔNG KHỚP"
-                            },
-                            onFailure = { err ->
-                                lastScore = null
-                                statusText = err.message ?: "Lỗi suy luận"
-                            }
-                        )
-                        isBusy = false
-                    }
-                }
             ) {
                 Text("So khớp")
             }
