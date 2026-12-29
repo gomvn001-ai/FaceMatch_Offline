@@ -1,9 +1,13 @@
 package vn.facematch.offline
 
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -12,10 +16,15 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -28,9 +37,13 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import vn.facematch.offline.model.FaceEngine
 import vn.facematch.offline.model.FaceModel
 import vn.facematch.offline.model.ModelManager
@@ -61,37 +74,66 @@ private fun FaceMatchScreen(modifier: Modifier = Modifier) {
     }
 
     DisposableEffect(faceEngine) {
-        onDispose {
-            faceEngine.release()
+        onDispose { faceEngine.release() }
+    }
+
+    var buffaloInstalled by remember {
+        mutableStateOf(ModelManager.isModelInstalled(context, FaceModel.BUFFALO_L))
+    }
+    var antelopeInstalled by remember {
+        mutableStateOf(ModelManager.isModelInstalled(context, FaceModel.ANTELOPE_V2))
+    }
+    var pendingImportModel by remember { mutableStateOf<FaceModel?>(null) }
+
+    var useDualModels by remember { mutableStateOf(true) }
+    var threshold by remember { mutableFloatStateOf(FaceModel.ANTELOPE_V2.defaultThreshold) }
+    var downloadProgress by remember { mutableFloatStateOf(0f) }
+    var isBusy by remember { mutableStateOf(false) }
+
+    var refUri by remember { mutableStateOf<Uri?>(null) }
+    var targetUri by remember { mutableStateOf<Uri?>(null) }
+    var statusText by remember { mutableStateOf("Chọn 2 ảnh và đảm bảo đã cài model .onnx") }
+    var lastScore by remember { mutableStateOf<PairScore?>(null) }
+
+    fun refreshModelStatus() {
+        buffaloInstalled = ModelManager.isModelInstalled(context, FaceModel.BUFFALO_L)
+        antelopeInstalled = ModelManager.isModelInstalled(context, FaceModel.ANTELOPE_V2)
+    }
+
+    val modelPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        val model = pendingImportModel ?: return@rememberLauncherForActivityResult
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            isBusy = true
+            statusText = "Đang nhập ${model.fileName}..."
+            val res = modelManager.importFromUri(model, uri)
+            refreshModelStatus()
+            statusText = res.fold(
+                onSuccess = { "Đã cài ${it.name}" },
+                onFailure = { it.message ?: "Lỗi nhập model" }
+            )
+            isBusy = false
         }
     }
 
-    var useDualModels by remember { mutableStateOf(true) }
-    var downloadProgress by remember { mutableFloatStateOf(0f) }
-    var statusText by remember { mutableStateOf("Sẵn sàng kiểm tra model") }
-    var lastScore by remember { mutableStateOf<PairScore?>(null) }
+    val refImageLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent()
+    ) { uri -> refUri = uri }
 
-    val buffaloInstalled = remember(context) {
-        ModelManager.isModelInstalled(context, FaceModel.BUFFALO_L)
-    }
-    val antelopeInstalled = remember(context) {
-        ModelManager.isModelInstalled(context, FaceModel.ANTELOPE_V2)
-    }
-
-    val onProgress: (Float) -> Unit = { progress ->
-        downloadProgress = progress.coerceIn(0f, 1f)
-    }
+    val targetImageLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent()
+    ) { uri -> targetUri = uri }
 
     Column(
         modifier = modifier
             .fillMaxSize()
-            .padding(16.dp),
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text(
-            text = "FaceMatch Offline",
-            style = MaterialTheme.typography.headlineSmall
-        )
+        Text("FaceMatch Offline", style = MaterialTheme.typography.headlineSmall)
 
         Text(
             text = "buffalo_l: ${if (buffaloInstalled) "Đã cài" else "Chưa cài"} (${FaceModel.BUFFALO_L.sizeMB} MB) | " +
@@ -100,35 +142,105 @@ private fun FaceMatchScreen(modifier: Modifier = Modifier) {
 
         Row(
             modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedButton(
+                enabled = !isBusy,
+                onClick = {
+                    pendingImportModel = FaceModel.BUFFALO_L
+                    modelPickerLauncher.launch(arrayOf("*/*"))
+                },
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("Nhập buffalo_l")
+            }
+            OutlinedButton(
+                enabled = !isBusy,
+                onClick = {
+                    pendingImportModel = FaceModel.ANTELOPE_V2
+                    modelPickerLauncher.launch(arrayOf("*/*"))
+                },
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("Nhập antelopev2")
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Text("Chạy song song 2 model (tự hạ cấp khi RAM thấp)")
+            Text(
+                text = "Chạy song song 2 model (tự hạ cấp khi RAM thấp)",
+                modifier = Modifier.weight(1f).padding(end = 12.dp)
+            )
             Switch(
                 checked = useDualModels,
                 onCheckedChange = { useDualModels = it }
             )
         }
 
-        LinearProgressIndicator(
-            progress = { downloadProgress },
-            modifier = Modifier.fillMaxWidth()
+        Text("Ngưỡng khớp: ${"%.2f".format(threshold)}")
+        Slider(
+            value = threshold,
+            onValueChange = { threshold = it },
+            valueRange = 0.2f..0.8f
         )
 
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Column(
+                modifier = Modifier.weight(1f),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                UriPreview(uri = refUri, label = "Ảnh gốc")
+                Spacer(Modifier.height(6.dp))
+                OutlinedButton(onClick = { refImageLauncher.launch("image/*") }) {
+                    Text("Chọn ảnh gốc")
+                }
+            }
+            Column(
+                modifier = Modifier.weight(1f),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                UriPreview(uri = targetUri, label = "Ảnh đối chiếu")
+                Spacer(Modifier.height(6.dp))
+                OutlinedButton(onClick = { targetImageLauncher.launch("image/*") }) {
+                    Text("Chọn ảnh đối chiếu")
+                }
+            }
+        }
+
+        if (isBusy) {
+            LinearProgressIndicator(
+                progress = { downloadProgress },
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
             Button(
+                enabled = !isBusy,
                 onClick = {
                     scope.launch {
-                        statusText = "Đang kiểm tra ${FaceModel.ANTELOPE_V2.fileName}..."
-                        val result = ModelManager.downloadAndInstall(
-                            context = context,
-                            model = FaceModel.ANTELOPE_V2,
-                            onProgress = onProgress
+                        isBusy = true
+                        refreshModelStatus()
+                        val targetModel = if (!antelopeInstalled) FaceModel.ANTELOPE_V2 else FaceModel.BUFFALO_L
+                        val res = ModelManager.downloadAndInstall(context, targetModel) { p ->
+                            downloadProgress = p
+                        }
+                        refreshModelStatus()
+                        statusText = res.fold(
+                            onSuccess = { "Đã sẵn sàng ${it.name}" },
+                            onFailure = { it.message ?: "Chưa có nguồn tải" }
                         )
-                        statusText = result.fold(
-                            onSuccess = { file -> "Sẵn sàng: ${file.name}" },
-                            onFailure = { err -> err.message ?: "Lỗi cài đặt model" }
-                        )
+                        isBusy = false
                     }
                 }
             ) {
@@ -136,42 +248,95 @@ private fun FaceMatchScreen(modifier: Modifier = Modifier) {
             }
 
             Button(
+                enabled = !isBusy && refUri != null && targetUri != null,
                 onClick = {
+                    val rUri = refUri ?: return@Button
+                    val tUri = targetUri ?: return@Button
                     scope.launch {
-                        val refUri = Uri.EMPTY
-                        val targetUri = Uri.EMPTY
-                        statusText = if (useDualModels && !faceEngine.isLowMemory()) {
+                        isBusy = true
+                        val effectiveDual = useDualModels && !faceEngine.isLowMemory()
+                        statusText = if (effectiveDual) {
                             "Đang đối chiếu dual-model..."
                         } else {
                             "Đang đối chiếu single-model (fallback)..."
                         }
-                        val score = runCatching {
-                            faceEngine.comparePair(
-                                refUri = refUri,
-                                targetUri = targetUri,
-                                useDualModels = useDualModels,
-                                activeSingleModel = FaceModel.ANTELOPE_V2.modelName
-                            )
-                        }.getOrNull()
-                        lastScore = score
-                        statusText = if (score != null) {
-                            "buffalo=${"%.3f".format(score.buffalo)}, " +
-                                "antelope=${"%.3f".format(score.antelope)}, " +
-                                "combined=${"%.3f".format(score.combined)}"
+                        val activeModel = if (antelopeInstalled) {
+                            FaceModel.ANTELOPE_V2.modelName
                         } else {
-                            "Chưa có ảnh hợp lệ để đối chiếu"
+                            FaceModel.BUFFALO_L.modelName
                         }
+                        val result = runCatching {
+                            faceEngine.comparePair(
+                                refUri = rUri,
+                                targetUri = tUri,
+                                useDualModels = effectiveDual,
+                                activeSingleModel = activeModel
+                            )
+                        }
+                        result.fold(
+                            onSuccess = { score ->
+                                lastScore = score
+                                val matched = score.combined >= threshold
+                                statusText = if (matched) "KHỚP" else "KHÔNG KHỚP"
+                            },
+                            onFailure = { err ->
+                                lastScore = null
+                                statusText = err.message ?: "Lỗi suy luận"
+                            }
+                        )
+                        isBusy = false
                     }
                 }
             ) {
-                Text("Chạy thử")
+                Text("So khớp")
             }
         }
 
-        Spacer(modifier = Modifier.height(4.dp))
-        Text(text = statusText)
+        Text(text = statusText, style = MaterialTheme.typography.titleMedium)
+
         lastScore?.let { score ->
-            Text(text = "Ngưỡng mặc định: ${FaceModel.ANTELOPE_V2.defaultThreshold} | Điểm gộp: ${score.combined}")
+            Text(
+                text = "buffalo=${"%.3f".format(score.buffalo)} | " +
+                    "antelope=${"%.3f".format(score.antelope)} | " +
+                    "combined=${"%.3f".format(score.combined)}"
+            )
         }
+    }
+}
+
+@Composable
+private fun UriPreview(uri: Uri?, label: String) {
+    val context = LocalContext.current
+    var bitmap by remember(uri) { mutableStateOf<android.graphics.Bitmap?>(null) }
+
+    DisposableEffect(uri) {
+        var active = true
+        if (uri != null) {
+            kotlinx.coroutines.MainScope().launch {
+                val decoded = withContext(Dispatchers.IO) {
+                    context.contentResolver.openInputStream(uri)?.use { stream ->
+                        BitmapFactory.decodeStream(stream)
+                    }
+                }
+                if (active) bitmap = decoded
+            }
+        }
+        onDispose {
+            active = false
+            bitmap?.let { if (!it.isRecycled) it.recycle() }
+            bitmap = null
+        }
+    }
+
+    val bmp = bitmap
+    if (bmp != null) {
+        Image(
+            bitmap = bmp.asImageBitmap(),
+            contentDescription = label,
+            modifier = Modifier.size(120.dp),
+            contentScale = ContentScale.Crop
+        )
+    } else {
+        Text(text = label, modifier = Modifier.padding(vertical = 44.dp))
     }
 }
