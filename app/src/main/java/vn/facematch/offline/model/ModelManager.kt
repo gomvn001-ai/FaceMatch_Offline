@@ -8,14 +8,33 @@ import java.io.Closeable
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 
-enum class FaceModel(val modelName: String, val fileName: String) {
-    BUFFALO_L("buffalo_l", "buffalo_l.onnx"),
-    ANTELOPE_V2("antelopev2", "antelopev2.onnx");
+enum class FaceModel(
+    val id: String,
+    val modelName: String,
+    val fileName: String,
+    val sizeMB: Int,
+    val defaultThreshold: Float
+) {
+    BUFFALO_L(
+        id = "buffalo_l",
+        modelName = "buffalo_l",
+        fileName = "buffalo_l.onnx",
+        sizeMB = 166,
+        defaultThreshold = 0.45f
+    ),
+    ANTELOPE_V2(
+        id = "antelopev2",
+        modelName = "antelopev2",
+        fileName = "antelopev2.onnx",
+        sizeMB = 380,
+        defaultThreshold = 0.45f
+    );
 
     companion object {
         fun fromName(name: String): FaceModel =
             entries.firstOrNull {
-                it.modelName.equals(name, ignoreCase = true) ||
+                it.id.equals(name, ignoreCase = true) ||
+                    it.modelName.equals(name, ignoreCase = true) ||
                     it.name.equals(name, ignoreCase = true)
             } ?: ANTELOPE_V2
     }
@@ -62,6 +81,17 @@ class ModelManager(
         activeSessions.values.forEach { runCatching { it.close() } }
         activeSessions.clear()
     }
+
+    fun getRecognitionModelFile(model: FaceModel): File =
+        Companion.getRecognitionModelFile(appContext, model)
+
+    fun isModelInstalled(model: FaceModel): Boolean =
+        Companion.isModelInstalled(appContext, model)
+
+    suspend fun downloadAndInstall(
+        model: FaceModel,
+        onProgress: (Float) -> Unit = {}
+    ): Result<File> = Companion.downloadAndInstall(appContext, model, onProgress)
 
     companion object {
         fun getRecognitionModelFile(context: Context, model: FaceModel): File {
