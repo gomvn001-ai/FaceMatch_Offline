@@ -1,62 +1,23 @@
-package vn.facematch.offline
+package vn.facematch.offline.model
 
 import android.app.ActivityManager
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import java.io.Closeable
-import java.util.concurrent.ConcurrentHashMap
-
-interface ModelSession : Closeable {
-    val modelName: String
-    fun extractEmbedding(bitmap: Bitmap): FloatArray
-}
-
-class ModelManager(
-    private val context: Context,
-    private val sessionFactory: (Context, String) -> ModelSession
-) {
-    private val activeSessions = ConcurrentHashMap<String, ModelSession>()
-
-    @Synchronized
-    fun acquireSession(modelName: String): ModelSession {
-        return activeSessions.computeIfAbsent(modelName) { name ->
-            sessionFactory(context.applicationContext, name)
-        }
-    }
-
-    @Synchronized
-    fun releaseSession(modelName: String, session: ModelSession) {
-        // Giữ session nếu đang dùng lại trong lô; chỉ đóng khi giải phóng toàn bộ
-        // hoặc chuyển hẳn model để tránh nạp/giải phóng liên tục giữa từng cặp ảnh.
-        if (activeSessions[modelName] === session) {
-            // Không đóng ngay tại đây để tối ưu tốc độ lô 10x5
-        } else {
-            runCatching { session.close() }
-        }
-    }
-
-    @Synchronized
-    fun closeModel(modelName: String) {
-        activeSessions.remove(modelName)?.let { runCatching { it.close() } }
-    }
-
-    @Synchronized
-    fun closeAll() {
-        activeSessions.values.forEach { runCatching { it.close() } }
-        activeSessions.clear()
-    }
-}
+import kotlin.math.sqrt
 
 class FaceEngine(
     private val context: Context,
     private val modelManager: ModelManager,
     private val dualRunner: DualModelRunner = DualModelRunner(modelManager)
 ) {
+    private val appContext: Context = context.applicationContext
+
     fun isLowMemory(minFreeMb: Long = 350L): Boolean {
-        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+        val am = appContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
             ?: return false
         val info = ActivityManager.MemoryInfo()
         am.getMemoryInfo(info)
@@ -68,16 +29,19 @@ class FaceEngine(
         refUri: Uri,
         targetUri: Uri,
         useDualModels: Boolean,
-        activeSingleModel: String = "antelopev2"
+        activeSingleModel: String = "antelopev2",
+        buffaloWeight: Float = 0.5f,
+        antelopeWeight: Float = 0.5f
     ): PairScore = withContext(Dispatchers.Default) {
         if (useDualModels && !isLowMemory()) {
             dualRunner.matchPairConcurrent(
                 refUri = refUri,
                 targetUri = targetUri,
-                context = context
+                context = appContext,
+                buffaloWeight = buffaloWeight,
+                antelopeWeight = antelopeWeight
             )
         } else {
-            // Tự hạ cấp về 1 model khi RAM thấp hoặc người dùng chọn chế độ đơn
             val score = runSingleModelScore(refUri, targetUri, activeSingleModel)
             if (activeSingleModel == "buffalo_l") {
                 PairScore(buffalo = score, antelope = 0f, combined = score)
@@ -112,21 +76,21 @@ class FaceEngine(
     }
 
     private fun decodeForEngine(uri: Uri, maxSide: Int): Bitmap {
-        val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        context.contentResolver.openInputStream(uri)?.use {
-            android.graphics.BitmapFactory.decodeStream(it, null, bounds)
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        appContext.contentResolver.openInputStream(uri)?.use {
+            BitmapFactory.decodeStream(it, null, bounds)
         }
         val w = bounds.outWidth.coerceAtLeast(1)
         val h = bounds.outHeight.coerceAtLeast(1)
         var sample = 1
         while (maxOf(w / sample, h / sample) > maxSide) sample *= 2
 
-        val opts = android.graphics.BitmapFactory.Options().apply {
+        val opts = BitmapFactory.Options().apply {
             inSampleSize = sample
             inPreferredConfig = Bitmap.Config.ARGB_8888
         }
-        return context.contentResolver.openInputStream(uri)?.use {
-            android.graphics.BitmapFactory.decodeStream(it, null, opts)
+        return appContext.contentResolver.openInputStream(uri)?.use {
+            BitmapFactory.decodeStream(it, null, opts)
         } ?: error("Không thể đọc ảnh từ Uri: $uri")
     }
 
@@ -140,7 +104,7 @@ class FaceEngine(
             nA += a[i] * a[i]
             nB += b[i] * b[i]
         }
-        val d = kotlin.math.sqrt(nA) * kotlin.math.sqrt(nB)
+        val d = sqrt(nA) * sqrt(nB)
         return if (d == 0.0) 0f else (dot / d).toFloat()
     }
 
