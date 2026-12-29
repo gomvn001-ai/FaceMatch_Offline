@@ -1,4 +1,4 @@
-package vn.facematch.offline
+package vn.facematch.offline.model
 
 import android.content.Context
 import android.graphics.Bitmap
@@ -20,7 +20,7 @@ data class PairScore(
 
 class DualModelRunner(
     private val modelManager: ModelManager,
-    private val ioGate: Semaphore = Semaphore(2) // tối đa 2 tác vụ model cùng lúc
+    private val ioGate: Semaphore = Semaphore(2)
 ) {
     suspend fun matchPairConcurrent(
         refUri: Uri,
@@ -29,17 +29,19 @@ class DualModelRunner(
         buffaloWeight: Float = 0.5f,
         antelopeWeight: Float = 0.5f
     ): PairScore = coroutineScope {
+        val appContext = context.applicationContext
+
         val refEmbA = async(Dispatchers.Default) {
-            ioGate.withPermit { runSingleModel(context, "buffalo_l", refUri) }
+            ioGate.withPermit { runSingleModel(appContext, FaceModel.BUFFALO_L.modelName, refUri) }
         }
         val refEmbB = async(Dispatchers.Default) {
-            ioGate.withPermit { runSingleModel(context, "antelopev2", refUri) }
+            ioGate.withPermit { runSingleModel(appContext, FaceModel.ANTELOPE_V2.modelName, refUri) }
         }
         val tgtEmbA = async(Dispatchers.Default) {
-            ioGate.withPermit { runSingleModel(context, "buffalo_l", targetUri) }
+            ioGate.withPermit { runSingleModel(appContext, FaceModel.BUFFALO_L.modelName, targetUri) }
         }
         val tgtEmbB = async(Dispatchers.Default) {
-            ioGate.withPermit { runSingleModel(context, "antelopev2", targetUri) }
+            ioGate.withPermit { runSingleModel(appContext, FaceModel.ANTELOPE_V2.modelName, targetUri) }
         }
 
         val scoreA = cosineSimilarity(refEmbA.await(), tgtEmbA.await())
