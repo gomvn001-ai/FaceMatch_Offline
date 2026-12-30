@@ -82,8 +82,8 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private fun resolveModelFromUri(context: Context, uri: Uri): FaceModel? {
-    val name = context.contentResolver.query(
+private fun queryDisplayName(context: Context, uri: Uri): String {
+    return context.contentResolver.query(
         uri,
         arrayOf(OpenableColumns.DISPLAY_NAME),
         null,
@@ -93,7 +93,9 @@ private fun resolveModelFromUri(context: Context, uri: Uri): FaceModel? {
         val col = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
         if (col >= 0 && cursor.moveToFirst()) cursor.getString(col) else null
     } ?: uri.lastPathSegment.orEmpty()
+}
 
+private fun resolveModelFromName(name: String): FaceModel? {
     return when {
         name.contains("buffalo", ignoreCase = true) ||
             name.contains("w600k", ignoreCase = true) -> FaceModel.BUFFALO_L
@@ -158,19 +160,33 @@ private fun FaceMatchScreen(modifier: Modifier = Modifier) {
             progress = 0f
             val imported = mutableListOf<String>()
             val errors = mutableListOf<String>()
+            val assignedModels = mutableSetOf<FaceModel>()
 
             uris.forEachIndexed { idx, uri ->
-                val targetModel = resolveModelFromUri(context, uri)
-                    ?: if (uris.size == 1) fallbackModel else null
+                val displayName = queryDisplayName(context, uri)
+                val label = displayName.ifBlank { "File #${idx + 1}" }
+                val targetModel = resolveModelFromName(displayName)
+                    ?: if (uris.size == 1) {
+                        fallbackModel
+                    } else if (fallbackModel !in assignedModels &&
+                        !ModelManager.isModelInstalled(context, fallbackModel)
+                    ) {
+                        fallbackModel
+                    } else {
+                        null
+                    }
 
                 if (targetModel == null) {
-                    errors += "File #${idx + 1} không khớp buffalo_l/antelopev2"
+                    errors += "$label không khớp buffalo_l/antelopev2"
                 } else {
                     statusText = "Đang nhập ${targetModel.fileName} (${idx + 1}/${uris.size})..."
                     val res = modelManager.importFromUri(targetModel, uri)
                     res.fold(
-                        onSuccess = { imported += it.name },
-                        onFailure = { errors += "${targetModel.fileName}: ${it.message ?: "Lỗi"}" }
+                        onSuccess = {
+                            imported += it.name
+                            assignedModels += targetModel
+                        },
+                        onFailure = { errors += "$label (${targetModel.fileName}): ${it.message ?: "Lỗi"}" }
                     )
                 }
                 progress = (idx + 1).toFloat() / uris.size
