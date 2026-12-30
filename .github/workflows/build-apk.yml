@@ -1,59 +1,34 @@
 name: Build APK
 
 on:
-  workflow_dispatch:
   push:
-    branches: [ "main" ]
+    branches: [ "**" ]
+  workflow_dispatch:
 
 jobs:
   build:
     runs-on: ubuntu-latest
+
     steps:
       - name: Checkout source
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v5
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
 
       - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v5
 
       - name: Build debug APK
-        run: |
-          set -o pipefail
-          if [ -f "./gradlew" ]; then
-            chmod +x ./gradlew
-            ./gradlew assembleDebug --no-daemon --stacktrace 2>&1 | tee build.log
-          else
-            gradle assembleDebug --no-daemon --stacktrace 2>&1 | tee build.log
-          fi
-
-      - name: Extract build errors
-        if: failure()
-        run: |
-          echo "## Build Errors Summary" >> "$GITHUB_STEP_SUMMARY"
-          echo '```text' >> "$GITHUB_STEP_SUMMARY"
-          if [ -f "build.log" ]; then
-            grep -E "(^e: |error:|Execution failed|FAILURE:|Caused by:|Unresolved reference|Conflicting overloads|Redeclaration)" build.log | head -n 80 | tee -a "$GITHUB_STEP_SUMMARY" || true
-          else
-            echo "Không tìm thấy build.log" | tee -a "$GITHUB_STEP_SUMMARY"
-          fi
-          echo '```' >> "$GITHUB_STEP_SUMMARY"
+        shell: bash
+        run: set -o pipefail && ./gradlew :app:assembleDebug --stacktrace
 
       - name: Upload debug APK
-        if: success()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
-          name: FaceMatch-Offline-debug-apk
+          name: app-debug-apk
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
-
-      - name: Upload build log on failure
-        if: failure() && hashFiles('build.log') != ''
-        uses: actions/upload-artifact@v4
-        with:
-          name: FaceMatch-Offline-build-log
-          path: build.log
