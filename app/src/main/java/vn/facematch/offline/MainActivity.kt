@@ -1,9 +1,11 @@
 package vn.facematch.offline
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Bundle
+import android.provider.OpenableColumns
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -80,6 +82,27 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+private fun resolveModelFromUri(context: Context, uri: Uri): FaceModel? {
+    val name = context.contentResolver.query(
+        uri,
+        arrayOf(OpenableColumns.DISPLAY_NAME),
+        null,
+        null,
+        null
+    )?.use { cursor ->
+        val col = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+        if (col >= 0 && cursor.moveToFirst()) cursor.getString(col) else null
+    } ?: uri.lastPathSegment.orEmpty()
+
+    return when {
+        name.contains("buffalo", ignoreCase = true) ||
+            name.contains("w600k", ignoreCase = true) -> FaceModel.BUFFALO_L
+        name.contains("antelope", ignoreCase = true) ||
+            name.contains("glintr100", ignoreCase = true) -> FaceModel.ANTELOPE_V2
+        else -> null
+    }
+}
+
 @Composable
 private fun FaceMatchScreen(modifier: Modifier = Modifier) {
     val context = LocalContext.current
@@ -126,19 +149,42 @@ private fun FaceMatchScreen(modifier: Modifier = Modifier) {
     }
 
     val modelPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri: Uri? ->
-        val model = pendingImportModel ?: return@rememberLauncherForActivityResult
-        if (uri == null) return@rememberLauncherForActivityResult
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris: List<Uri> ->
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        val fallbackModel = pendingImportModel ?: FaceModel.BUFFALO_L
         scope.launch {
             isBusy = true
-            statusText = "Đang nhập ${model.fileName}..."
-            val res = modelManager.importFromUri(model, uri)
+            progress = 0f
+            val imported = mutableListOf<String>()
+            val errors = mutableListOf<String>()
+
+            uris.forEachIndexed { idx, uri ->
+                val targetModel = resolveModelFromUri(context, uri)
+                    ?: if (uris.size == 1) fallbackModel else null
+
+                if (targetModel == null) {
+                    errors += "File #${idx + 1} không khớp buffalo_l/antelopev2"
+                } else {
+                    statusText = "Đang nhập ${targetModel.fileName} (${idx + 1}/${uris.size})..."
+                    val res = modelManager.importFromUri(targetModel, uri)
+                    res.fold(
+                        onSuccess = { imported += it.name },
+                        onFailure = { errors += "${targetModel.fileName}: ${it.message ?: "Lỗi"}" }
+                    )
+                }
+                progress = (idx + 1).toFloat() / uris.size
+            }
+
             refreshModelStatus()
-            statusText = res.fold(
-                onSuccess = { "Đã cài vĩnh viễn ${it.name}" },
-                onFailure = { it.message ?: "Lỗi nhập model" }
-            )
+            statusText = when {
+                imported.isNotEmpty() && errors.isEmpty() ->
+                    "Đã cài vĩnh viễn: ${imported.joinToString(", ")}"
+                imported.isNotEmpty() ->
+                    "Đã cài: ${imported.joinToString(", ")} | Lỗi: ${errors.joinToString("; ")}"
+                else ->
+                    errors.joinToString("; ").ifEmpty { "Lỗi nhập model" }
+            }
             isBusy = false
         }
     }
