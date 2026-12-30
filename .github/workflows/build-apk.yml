@@ -23,12 +23,61 @@ jobs:
         uses: gradle/actions/setup-gradle@v5
 
       - name: Build debug APK
+        id: build_apk
         shell: bash
-        run: set -o pipefail && ./gradlew :app:assembleDebug --stacktrace
+        run: |
+          set -o pipefail
+
+          WORK_DIR="."
+          if [ -f "./gradlew" ]; then
+            WORK_DIR="."
+          elif [ -f "android/gradlew" ]; then
+            WORK_DIR="android"
+          else
+            FOUND_GW="$(find . -maxdepth 3 -name gradlew -type f | head -n 1 || true)"
+            if [ -n "$FOUND_GW" ]; then
+              WORK_DIR="$(dirname "$FOUND_GW")"
+            fi
+          fi
+
+          if [ -f "$WORK_DIR/gradlew" ]; then
+            chmod +x "$WORK_DIR/gradlew"
+            (cd "$WORK_DIR" && ./gradlew :app:assembleDebug --stacktrace) 2>&1 | tee build.log
+            EXIT_CODE=${PIPESTATUS[0]}
+          elif command -v gradle >/dev/null 2>&1; then
+            echo "Không thấy gradlew, thử dùng gradle cài sẵn..."
+            gradle :app:assembleDebug --stacktrace 2>&1 | tee build.log
+            EXIT_CODE=${PIPESTATUS[0]}
+          else
+            echo "ERROR: Không tìm thấy gradlew trong repo. Kiểm tra cấu trúc thư mục:" | tee build.log
+            ls -la | tee -a build.log
+            find . -maxdepth 3 -not -path '*/.*' | tee -a build.log
+            EXIT_CODE=127
+          fi
+
+          exit "$EXIT_CODE"
+
+      - name: Extract build errors
+        if: failure()
+        shell: bash
+        run: |
+          echo "## Build Errors Summary" >> "$GITHUB_STEP_SUMMARY"
+          if [ -f build.log ]; then
+            grep -E "(^e: |error:|FAILURE:|Caused by:)" build.log | tail -n 60 >> "$GITHUB_STEP_SUMMARY" || true
+          fi
 
       - name: Upload debug APK
+        if: success()
         uses: actions/upload-artifact@v5
         with:
           name: app-debug-apk
-          path: app/build/outputs/apk/debug/*.apk
+          path: "**/build/outputs/apk/debug/*.apk"
           if-no-files-found: error
+
+      - name: Upload build log on failure
+        if: failure()
+        uses: actions/upload-artifact@v5
+        with:
+          name: build-error-log
+          path: build.log
+          if-no-files-found: ignore
